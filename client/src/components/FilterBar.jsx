@@ -7,28 +7,52 @@ const GENRES = [
   'other',
 ];
 
-export default function FilterBar({ filters, onChange, onReset }) {
+export default function FilterBar({
+  filters,
+  authors,
+  onFilterChange,
+  onReset,
+}) {
   return (
     <section className="panel filter-panel">
-      <h2>Search, Filter &amp; Sort</h2>
+      <div className="filter-header">
+        <h2>Filter &amp; Sort</h2>
+        <button type="button" className="btn-secondary btn-small" onClick={onReset}>
+          Reset Filters
+        </button>
+      </div>
+
       <div className="filter-grid">
-        <label className="field">
-          <span>Search (Title or Author)</span>
+        <label>
+          Search title
           <input
-            type="text"
-            name="q"
+            type="search"
             value={filters.q}
-            onChange={(e) => onChange('q', e.target.value)}
-            placeholder="Search books..."
+            onChange={(e) => onFilterChange('q', e.target.value)}
+            placeholder="Search by title..."
           />
         </label>
 
-        <label className="field">
-          <span>Genre</span>
+        <label>
+          Author
           <select
-            name="genre"
+            value={filters.author}
+            onChange={(e) => onFilterChange('author', e.target.value)}
+          >
+            <option value="">All authors</option>
+            {authors.map((author) => (
+              <option key={author.id} value={author.id}>
+                {author.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Genre
+          <select
             value={filters.genre}
-            onChange={(e) => onChange('genre', e.target.value)}
+            onChange={(e) => onFilterChange('genre', e.target.value)}
           >
             <option value="">All genres</option>
             {GENRES.map((genre) => (
@@ -39,12 +63,11 @@ export default function FilterBar({ filters, onChange, onReset }) {
           </select>
         </label>
 
-        <label className="field">
-          <span>Read Status</span>
+        <label>
+          Status
           <select
-            name="read"
             value={filters.read}
-            onChange={(e) => onChange('read', e.target.value)}
+            onChange={(e) => onFilterChange('read', e.target.value)}
           >
             <option value="">All</option>
             <option value="true">Read</option>
@@ -52,38 +75,39 @@ export default function FilterBar({ filters, onChange, onReset }) {
           </select>
         </label>
 
-        <label className="field">
-          <span>Sort By</span>
+        <label>
+          Tag
+          <input
+            type="text"
+            value={filters.tag}
+            onChange={(e) => onFilterChange('tag', e.target.value)}
+            placeholder="e.g. classic"
+          />
+        </label>
+
+        <label>
+          Sort by
           <select
-            name="sort"
             value={filters.sort}
-            onChange={(e) => onChange('sort', e.target.value)}
+            onChange={(e) => onFilterChange('sort', e.target.value)}
           >
-            <option value="">Default (ID)</option>
+            <option value="createdAt">Date added</option>
             <option value="title">Title</option>
-            <option value="author">Author</option>
             <option value="year">Year</option>
             <option value="rating">Rating</option>
           </select>
         </label>
 
-        <label className="field">
-          <span>Order</span>
+        <label>
+          Order
           <select
-            name="order"
             value={filters.order}
-            onChange={(e) => onChange('order', e.target.value)}
+            onChange={(e) => onFilterChange('order', e.target.value)}
           >
             <option value="asc">Ascending</option>
             <option value="desc">Descending</option>
           </select>
         </label>
-
-        <div className="filter-actions">
-          <button type="button" onClick={onReset}>
-            Reset Filters
-          </button>
-        </div>
       </div>
     </section>
   );
