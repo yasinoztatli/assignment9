@@ -1,66 +1,56 @@
 export default function StatsPanel({ stats, loading, error }) {
-  if (loading && !stats) {
-    return (
-      <section className="panel stats-panel">
-        <h2>Statistics</h2>
-        <p>Loading statistics...</p>
-      </section>
-    );
-  }
-
-  if (error && !stats) {
-    return (
-      <section className="panel stats-panel">
-        <h2>Statistics</h2>
-        <p className="error-text">{error}</p>
-      </section>
-    );
-  }
-
-  if (!stats) {
-    return null;
-  }
-
-  const genreEntries = Object.entries(stats.byGenre || {});
+  const genreEntries = stats?.byGenre ? Object.entries(stats.byGenre) : [];
 
   return (
     <section className="panel stats-panel">
-      <h2>Statistics</h2>
-      <div className="stats-grid">
-        <div className="stat-item">
-          <span className="stat-label">Total</span>
-          <strong className="stat-value">{stats.total}</strong>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Read</span>
-          <strong className="stat-value">{stats.read}</strong>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Unread</span>
-          <strong className="stat-value">{stats.unread}</strong>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Average Rating</span>
-          <strong className="stat-value">
-            {stats.averageRating === null ? '—' : stats.averageRating}
-          </strong>
-        </div>
+      <div className="list-header">
+        <h2>Library Statistics</h2>
+        {loading && <span className="status-badge">Updating...</span>}
       </div>
 
-      <div className="stats-genres">
-        <span className="stat-label">By Genre:</span>
-        {genreEntries.length === 0 ? (
-          <span> No books yet</span>
-        ) : (
-          <ul className="genre-list">
-            {genreEntries.map(([genre, count]) => (
-              <li key={genre}>
-                {genre}: {count}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {error && (
+        <div className="error-box" role="alert">
+          <p>{error}</p>
+        </div>
+      )}
+
+      {stats && (
+        <>
+          <div className="stats-grid">
+            <div className="stat-card">
+              <span className="stat-label">Total Books</span>
+              <strong className="stat-value">{stats.total}</strong>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">Read</span>
+              <strong className="stat-value">{stats.read}</strong>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">Unread</span>
+              <strong className="stat-value">{stats.unread}</strong>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">Avg. Rating</span>
+              <strong className="stat-value">
+                {stats.averageRating !== null ? `${stats.averageRating} / 5` : '—'}
+              </strong>
+            </div>
+          </div>
+
+          {genreEntries.length > 0 && (
+            <div className="genre-breakdown">
+              <span className="stat-label">By genre:</span>
+              <div className="genre-chips">
+                {genreEntries.map(([genre, count]) => (
+                  <span key={genre} className="genre-chip">
+                    {genre}: <strong>{count}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }

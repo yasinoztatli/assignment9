@@ -4,25 +4,39 @@ import {
   deleteBook,
   getBooks,
   getStats,
-  patchBook,
   replaceBook,
-} from './api/books';
-import StatsPanel from './components/StatsPanel';
-import FilterBar from './components/FilterBar';
-import BookForm from './components/BookForm';
-import BookList from './components/BookList';
+  updateBook,
+} from './api/books.js';
+import {
+  createAuthor,
+  deleteAuthor,
+  getAuthors,
+} from './api/authors.js';
+import AuthorsPanel from './components/AuthorsPanel.jsx';
+import BookForm from './components/BookForm.jsx';
+import BookList from './components/BookList.jsx';
+import FilterBar from './components/FilterBar.jsx';
+import StatsPanel from './components/StatsPanel.jsx';
 import './App.css';
+
+const PAGE_LIMIT = 10;
 
 const INITIAL_FILTERS = {
   q: '',
+  author: '',
   genre: '',
   read: '',
-  sort: '',
+  tag: '',
+  sort: 'createdAt',
   order: 'asc',
 };
 
 export default function App() {
+  const [authors, setAuthors] = useState([]);
+  const [authorsError, setAuthorsError] = useState(null);
+
   const [books, setBooks] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [booksLoading, setBooksLoading] = useState(true);
   const [booksError, setBooksError] = useState(null);
 
@@ -31,47 +45,26 @@ export default function App() {
   const [statsError, setStatsError] = useState(null);
 
   const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [page, setPage] = useState(1);
   const [editingBook, setEditingBook] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState(null);
-  const [busyBookId, setBusyBookId] = useState(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
 
-  useEffect(() => {
-    const controller = new AbortController();
-
-    async function loadBooks() {
-      setBooksLoading(true);
-      setBooksError(null);
-      try {
-        const params = {
-          q: filters.q.trim(),
-          genre: filters.genre,
-          read: filters.read,
-          sort: filters.sort,
-          order: filters.sort ? filters.order : '',
-        };
-        const data = await getBooks(params, controller.signal);
-        setBooks(data);
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        setBooksError(err.message || 'Failed to load books');
-      } finally {
-        if (!controller.signal.aborted) {
-          setBooksLoading(false);
-        }
-      }
+  const loadAuthors = useCallback(async (signal) => {
+    setAuthorsError(null);
+    try {
+      const data = await getAuthors({ signal });
+      setAuthors(data);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setAuthorsError(err.message || 'Failed to load authors');
     }
-
-    loadBooks();
-    return () => controller.abort();
-  }, [filters, reloadKey]);
+  }, []);
 
   const loadStats = useCallback(async (signal) => {
     setStatsLoading(true);
     setStatsError(null);
     try {
-      const data = await getStats(signal);
+      const data = await getStats({ signal });
       setStats(data);
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -85,136 +78,187 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController();
+    loadAuthors(controller.signal);
     loadStats(controller.signal);
     return () => controller.abort();
-  }, [loadStats, reloadKey]);
+  }, [loadAuthors, loadStats]);
 
-  function refreshAll() {
-    setReloadKey((prev) => prev + 1);
+  useEffect(() => {
+    const controller = new AbortController();
+    setBooksLoading(true);
+    setBooksError(null);
+
+    getBooks(
+      {
+        ...filters,
+        page,
+        limit: PAGE_LIMIT,
+      },
+      { signal: controller.signal }
+    )
+      .then(({ books: fetchedBooks, totalCount: fetchedTotal }) => {
+        if (fetchedBooks.length === 0 && page > 1 && fetchedTotal > 0) {
+          const lastValidPage = Math.max(
+            1,
+            Math.ceil(fetchedTotal / PAGE_LIMIT)
+          );
+          setPage(lastValidPage);
+          return;
+        }
+        setBooks(fetchedBooks);
+        setTotalCount(fetchedTotal);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        setBooksError({
+          message: err.message || 'Failed to load books',
+          details: Array.isArray(err.details) ? err.details : [],
+        });
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setBooksLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [filters, page, reloadTick]);
+
+  function triggerBooksReload() {
+    setReloadTick((prev) => prev + 1);
   }
 
   function handleFilterChange(field, value) {
-    setFilters((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
+    setFilters((prev) => ({ ...prev, [field]: value }));
+    setPage(1);
   }
 
   function handleResetFilters() {
     setFilters(INITIAL_FILTERS);
+    setPage(1);
   }
 
-  async function handleFormSubmit(payload) {
-    setSubmitting(true);
-    setFormError(null);
-    try {
-      if (editingBook) {
-        await replaceBook(editingBook.id, payload);
-        setEditingBook(null);
-      } else {
-        await createBook(payload);
-      }
-      refreshAll();
-      return true;
-    } catch (err) {
-      setFormError(err.message || 'Failed to save book');
-      return false;
-    } finally {
-      setSubmitting(false);
+  async function handleAddAuthor(payload) {
+    await createAuthor(payload);
+    await loadAuthors();
+  }
+
+  async function handleDeleteAuthor(authorId) {
+    await deleteAuthor(authorId);
+    if (filters.author === authorId) {
+      setFilters((prev) => ({ ...prev, author: '' }));
+      setPage(1);
     }
+    await loadAuthors();
   }
 
-  function handleCancelEdit() {
-    setEditingBook(null);
-    setFormError(null);
+  async function handleSaveBook(payload) {
+    if (editingBook) {
+      await replaceBook(editingBook.id, payload);
+      setEditingBook(null);
+    } else {
+      await createBook(payload);
+    }
+    triggerBooksReload();
+    await loadStats();
   }
 
-  function handleStartEdit(book) {
+  function handleEditBook(book) {
     setEditingBook(book);
-    setFormError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   async function handleToggleRead(book) {
-    setBusyBookId(book.id);
-    setBooksError(null);
-    try {
-      const nextRead = !book.read;
-      const patch = nextRead ? { read: true } : { read: false, rating: null };
-      await patchBook(book.id, patch);
-      refreshAll();
-    } catch (err) {
-      setBooksError(err.message || 'Failed to update read status');
-    } finally {
-      setBusyBookId(null);
+    const nextRead = !book.read;
+    const patch = nextRead ? { read: true } : { read: false, rating: null };
+    const updated = await updateBook(book.id, patch);
+
+    if (editingBook?.id === book.id) {
+      setEditingBook(updated);
     }
+
+    triggerBooksReload();
+    await loadStats();
   }
 
-  async function handleRate(book, rating) {
-    setBusyBookId(book.id);
-    setBooksError(null);
-    try {
-      await patchBook(book.id, { rating });
-      refreshAll();
-    } catch (err) {
-      setBooksError(err.message || 'Failed to update rating');
-    } finally {
-      setBusyBookId(null);
+  async function handleRateBook(book, nextRating) {
+    const updated = await updateBook(book.id, { rating: nextRating });
+
+    if (editingBook?.id === book.id) {
+      setEditingBook(updated);
     }
+
+    triggerBooksReload();
+    await loadStats();
   }
 
-  async function handleDelete(book) {
-    setBusyBookId(book.id);
-    setBooksError(null);
-    try {
-      await deleteBook(book.id);
-      if (editingBook && editingBook.id === book.id) {
-        setEditingBook(null);
-        setFormError(null);
-      }
-      refreshAll();
-    } catch (err) {
-      setBooksError(err.message || 'Failed to delete book');
-    } finally {
-      setBusyBookId(null);
+  async function handleDeleteBook(book) {
+    await deleteBook(book.id);
+
+    if (editingBook?.id === book.id) {
+      setEditingBook(null);
     }
+
+    if (books.length === 1 && page > 1) {
+      setPage((prev) => Math.max(1, prev - 1));
+    } else {
+      triggerBooksReload();
+    }
+
+    await loadStats();
   }
 
   return (
     <div className="app-container">
       <header className="app-header">
         <h1>Reading List</h1>
-        <p className="subtitle">Manage your books, reading progress, and ratings</p>
+        <p>MongoDB-backed full-stack library tracker</p>
       </header>
+
+      {authorsError && (
+        <div className="error-box" role="alert">
+          <p>{authorsError}</p>
+        </div>
+      )}
 
       <main className="app-main">
         <StatsPanel stats={stats} loading={statsLoading} error={statsError} />
 
-        <BookForm
-          key={editingBook ? `edit-${editingBook.id}` : 'new-book'}
-          editingBook={editingBook}
-          onSubmit={handleFormSubmit}
-          onCancelEdit={handleCancelEdit}
-          submitting={submitting}
-          error={formError}
-        />
+        <div className="top-grid">
+          <BookForm
+            authors={authors}
+            editingBook={editingBook}
+            onSubmit={handleSaveBook}
+            onCancelEdit={() => setEditingBook(null)}
+          />
+
+          <AuthorsPanel
+            authors={authors}
+            onAddAuthor={handleAddAuthor}
+            onDeleteAuthor={handleDeleteAuthor}
+          />
+        </div>
 
         <FilterBar
           filters={filters}
-          onChange={handleFilterChange}
+          authors={authors}
+          onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
         />
 
         <BookList
           books={books}
+          totalCount={totalCount}
+          page={page}
+          limit={PAGE_LIMIT}
           loading={booksLoading}
           error={booksError}
-          busyBookId={busyBookId}
-          onRetry={refreshAll}
+          onEdit={handleEditBook}
           onToggleRead={handleToggleRead}
-          onRate={handleRate}
-          onEdit={handleStartEdit}
-          onDelete={handleDelete}
+          onRate={handleRateBook}
+          onDelete={handleDeleteBook}
+          onPageChange={setPage}
+          onTagClick={(tag) => handleFilterChange('tag', tag)}
         />
       </main>
     </div>
