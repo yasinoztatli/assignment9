@@ -1,51 +1,46 @@
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+import { request } from './request.js';
 
-async function request(path, { method = 'GET', body, signal } = {}) {
-  const headers = {};
-  const fetchOptions = { method, headers, signal };
-
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    fetchOptions.body = JSON.stringify(body);
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, fetchOptions);
-
-  if (!response.ok) {
-    let errorMessage = `Request failed with status ${response.status}`;
-    try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string') {
-        errorMessage = data.error;
-      }
-    } catch {
-      // Keep fallback message when response body is not valid JSON
-    }
-    throw new Error(errorMessage);
-  }
-
-  if (response.status === 204) {
-    return null;
-  }
-
-  return response.json();
-}
-
-export function getBooks(params = {}, signal) {
+export async function getBooks(params = {}, { signal } = {}) {
   const searchParams = new URLSearchParams();
 
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== '') {
-      searchParams.set(key, String(value));
-    }
+  const keys = [
+    'q',
+    'genre',
+    'read',
+    'author',
+    'tag',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ];
+
+  for (const key of keys) {
+    const rawValue = params[key];
+    if (rawValue === undefined || rawValue === null) continue;
+
+    const value =
+      typeof rawValue === 'string' ? rawValue.trim() : String(rawValue);
+    if (value === '') continue;
+
+    searchParams.set(key, value);
   }
 
   const queryString = searchParams.toString();
   const path = queryString ? `/api/books?${queryString}` : '/api/books';
-  return request(path, { signal });
+
+  const { data, headers } = await request(path, { signal, withMeta: true });
+  const headerTotal = headers.get('X-Total-Count');
+  const totalCount =
+    headerTotal !== null ? Number(headerTotal) : data.length;
+
+  return {
+    books: data,
+    totalCount,
+  };
 }
 
-export function getBook(id, signal) {
+export function getBook(id, { signal } = {}) {
   return request(`/api/books/${encodeURIComponent(id)}`, { signal });
 }
 
@@ -63,10 +58,10 @@ export function replaceBook(id, bookData) {
   });
 }
 
-export function patchBook(id, partialData) {
+export function updateBook(id, patchData) {
   return request(`/api/books/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: partialData,
+    body: patchData,
   });
 }
 
@@ -76,6 +71,6 @@ export function deleteBook(id) {
   });
 }
 
-export function getStats(signal) {
+export function getStats({ signal } = {}) {
   return request('/api/stats', { signal });
 }
