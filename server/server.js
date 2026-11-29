@@ -2,12 +2,15 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import Author from './models/Author.js';
-import Book from './models/Book.js';
+import Book, { GENRES } from './models/Book.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const MONGODB_URI =
   process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
+
+const ALLOWED_SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
+const ALLOWED_ORDERS = ['asc', 'desc'];
 
 if (process.env.MONGOOSE_DEBUG === 'true') {
   mongoose.set('debug', true);
@@ -25,6 +28,36 @@ app.use(express.json());
 
 function isValidId(id) {
   return mongoose.isObjectIdOrHexString(id);
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parsePositiveInt(value) {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    return null;
+  }
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num >= 1 ? num : null;
+}
+
+async function validateAuthorReference(authorId) {
+  if (authorId === undefined || authorId === null || authorId === '') {
+    return null;
+  }
+  if (typeof authorId !== 'string' || !isValidId(authorId)) {
+    return 'Author must be a valid author id';
+  }
+  const exists = await Author.exists({ _id: authorId });
+  if (!exists) {
+    return 'Referenced author does not exist';
+  }
+  return null;
 }
 
 function translateDbError(err) {
@@ -70,7 +103,397 @@ function translateDbError(err) {
   return null;
 }
 
-// --- Author and Book routes will be added in the next commits ---
+// --- Authors API ---
+
+app.get('/api/authors', async (_req, res) => {
+  const authors = await Author.find()
+    .collation({ locale: 'en', strength: 2 })
+    .sort({ name: 1 });
+  res.json(authors);
+});
+
+app.get('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+
+  const author = await Author.findById(req.params.id);
+  if (!author) {
+    return res.status(404).json({ error: 'Author not found' });
+  }
+
+  return res.json(author);
+});
+
+app.post('/api/authors', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const authorData = {
+    name: req.body.name,
+  };
+
+  if (
+    Object.hasOwn(req.body, 'born') &&
+    req.body.born !== null &&
+    req.body.born !== ''
+  ) {
+    authorData.born = req.body.born;
+  }
+
+  const author = await Author.create(authorData);
+  return res.status(201).location(`/api/authors/${author.id}`).json(author);
+});
+
+app.patch('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const author = await Author.findById(req.params.id);
+  if (!author) {
+    return res.status(404).json({ error: 'Author not found' });
+  }
+
+  if (Object.hasOwn(req.body, 'name')) {
+    author.name = req.body.name;
+  }
+  if (Object.hasOwn(req.body, 'born')) {
+    author.born =
+      req.body.born === null || req.body.born === ''
+        ? undefined
+        : req.body.born;
+  }
+
+  await author.save();
+  return res.json(author);
+});
+
+app.delete('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid author id' });
+  }
+
+  const author = await Author.findById(req.params.id);
+  if (!author) {
+    return res.status(404).json({ error: 'Author not found' });
+  }
+
+  const hasBooks = await Book.exists({ author: author._id });
+  if (hasBooks) {
+    return res
+      .status(409)
+      .json({ error: 'Cannot delete an author who still has books' });
+  }
+
+  await author.deleteOne();
+  return res.status(204).end();
+});
+
+// --- Books API ---
+
+app.get('/api/books', async (req, res) => {
+  for (const [key, value] of Object.entries(req.query)) {
+    if (Array.isArray(value)) {
+      return res
+        .status(400)
+        .json({ error: `Query parameter "${key}" must not be repeated` });
+    }
+  }
+
+  const filter = {};
+
+  if (req.query.genre !== undefined) {
+    if (!GENRES.includes(req.query.genre)) {
+      return res
+        .status(400)
+        .json({ error: `Invalid genre. Must be one of: ${GENRES.join(', ')}` });
+    }
+    filter.genre = req.query.genre;
+  }
+
+  if (req.query.read !== undefined) {
+    if (req.query.read !== 'true' && req.query.read !== 'false') {
+      return res
+        .status(400)
+        .json({ error: 'Invalid read parameter. Must be "true" or "false"' });
+    }
+    filter.read = req.query.read === 'true';
+  }
+
+  if (req.query.author !== undefined) {
+    if (!isValidId(req.query.author)) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid author query parameter' });
+    }
+    filter.author = req.query.author;
+  }
+
+  if (req.query.tag !== undefined) {
+    const normalizedTag = req.query.tag.trim().toLowerCase();
+    if (!normalizedTag) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid tag query parameter' });
+    }
+    filter.tags = normalizedTag;
+  }
+
+  if (req.query.q !== undefined) {
+    const trimmedQuery = req.query.q.trim();
+    if (!trimmedQuery) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid q query parameter' });
+    }
+    filter.title = {
+      $regex: escapeRegex(trimmedQuery),
+      $options: 'i',
+    };
+  }
+
+  const sortField = req.query.sort ?? 'createdAt';
+  if (!ALLOWED_SORT_FIELDS.includes(sortField)) {
+    return res.status(400).json({
+      error: `Invalid sort field. Must be one of: ${ALLOWED_SORT_FIELDS.join(', ')}`,
+    });
+  }
+
+  const order = req.query.order ?? 'asc';
+  if (!ALLOWED_ORDERS.includes(order)) {
+    return res
+      .status(400)
+      .json({ error: 'Invalid order parameter. Must be "asc" or "desc"' });
+  }
+
+  let limit = 10;
+  if (req.query.limit !== undefined) {
+    const parsedLimit = parsePositiveInt(req.query.limit);
+    if (parsedLimit === null || parsedLimit > 50) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid limit parameter. Must be an integer between 1 and 50' });
+    }
+    limit = parsedLimit;
+  }
+
+  let page = 1;
+  if (req.query.page !== undefined) {
+    const parsedPage = parsePositiveInt(req.query.page);
+    if (parsedPage === null) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid page parameter. Must be an integer >= 1' });
+    }
+    page = parsedPage;
+  }
+
+  const sortDirection = order === 'desc' ? -1 : 1;
+  const skip = (page - 1) * limit;
+
+  let booksQuery = Book.find(filter)
+    .sort({ [sortField]: sortDirection, _id: 1 })
+    .skip(skip)
+    .limit(limit)
+    .populate('author', 'name');
+
+  if (sortField === 'title') {
+    booksQuery = booksQuery.collation({ locale: 'en', strength: 2 });
+  }
+
+  const [books, totalCount] = await Promise.all([
+    booksQuery,
+    Book.countDocuments(filter),
+  ]);
+
+  res.set('X-Total-Count', String(totalCount));
+  return res.json(books);
+});
+
+app.get('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
+
+  const book = await Book.findById(req.params.id).populate('author', 'name');
+  if (!book) {
+    return res.status(404).json({ error: 'Book not found' });
+  }
+
+  return res.json(book);
+});
+
+app.post('/api/books', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const authorError = await validateAuthorReference(req.body.author);
+  if (authorError) {
+    return res.status(400).json({ error: authorError });
+  }
+
+  const {
+    id: _ignoredId,
+    _id: _ignoredMongoId,
+    createdAt: _ignoredCreatedAt,
+    updatedAt: _ignoredUpdatedAt,
+    ...payload
+  } = req.body;
+
+  const book = await Book.create(payload);
+  await book.populate('author', 'name');
+
+  return res.status(201).location(`/api/books/${book.id}`).json(book);
+});
+
+app.put('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const book = await Book.findById(req.params.id);
+  if (!book) {
+    return res.status(404).json({ error: 'Book not found' });
+  }
+
+  const authorError = await validateAuthorReference(req.body.author);
+  if (authorError) {
+    return res.status(400).json({ error: authorError });
+  }
+
+  book.title = req.body.title;
+  book.author = req.body.author;
+  book.year = req.body.year;
+  book.genre =
+    Object.hasOwn(req.body, 'genre') && req.body.genre !== undefined
+      ? req.body.genre
+      : 'other';
+  book.read =
+    Object.hasOwn(req.body, 'read') && req.body.read !== undefined
+      ? req.body.read
+      : false;
+  book.rating =
+    Object.hasOwn(req.body, 'rating') && req.body.rating !== undefined
+      ? req.body.rating
+      : null;
+  book.tags =
+    Object.hasOwn(req.body, 'tags') && req.body.tags !== undefined
+      ? req.body.tags
+      : [];
+
+  await book.save();
+  await book.populate('author', 'name');
+
+  return res.json(book);
+});
+
+app.patch('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const book = await Book.findById(req.params.id);
+  if (!book) {
+    return res.status(404).json({ error: 'Book not found' });
+  }
+
+  if (Object.hasOwn(req.body, 'author')) {
+    const authorError = await validateAuthorReference(req.body.author);
+    if (authorError) {
+      return res.status(400).json({ error: authorError });
+    }
+    book.author = req.body.author;
+  }
+
+  const updatableFields = ['title', 'year', 'genre', 'read', 'rating', 'tags'];
+  for (const field of updatableFields) {
+    if (Object.hasOwn(req.body, field)) {
+      book[field] = req.body[field];
+    }
+  }
+
+  await book.save();
+  await book.populate('author', 'name');
+
+  return res.json(book);
+});
+
+app.delete('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid book id' });
+  }
+
+  const deleted = await Book.findByIdAndDelete(req.params.id);
+  if (!deleted) {
+    return res.status(404).json({ error: 'Book not found' });
+  }
+
+  return res.status(204).end();
+});
+
+// --- Statistics API ---
+
+app.get('/api/stats', async (_req, res) => {
+  const [result] = await Book.aggregate([
+    {
+      $facet: {
+        summary: [
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              read: { $sum: { $cond: ['$read', 1, 0] } },
+              unread: { $sum: { $cond: ['$read', 0, 1] } },
+              averageRating: { $avg: '$rating' },
+            },
+          },
+        ],
+        byGenre: [
+          {
+            $group: {
+              _id: '$genre',
+              count: { $sum: 1 },
+            },
+          },
+        ],
+      },
+    },
+  ]);
+
+  const summary = result?.summary?.[0];
+  const byGenre = {};
+
+  for (const entry of result?.byGenre ?? []) {
+    if (entry._id && entry.count > 0) {
+      byGenre[entry._id] = entry.count;
+    }
+  }
+
+  const averageRating =
+    summary?.averageRating === null || summary?.averageRating === undefined
+      ? null
+      : Number(summary.averageRating.toFixed(2));
+
+  return res.json({
+    total: summary?.total ?? 0,
+    read: summary?.read ?? 0,
+    unread: summary?.unread ?? 0,
+    averageRating,
+    byGenre,
+  });
+});
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
