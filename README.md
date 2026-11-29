@@ -1,91 +1,33 @@
-# Reading List (MongoDB + Express + React)
+## Reasoning Questions
 
-Full-stack reading list application backed by MongoDB 8 (via Docker Compose), Express 5, Mongoose, and a React (Vite) frontend.
+1. **Persistence.** Restarting the Express server kept all books and authors intact because the data lives in MongoDB rather than Node.js memory. Running `docker compose down` followed by `docker compose up -d` also preserved the data because `compose.yaml` mounts a named Docker volume (`mongo_data:/data/db`) declared under the top-level `volumes:` section. Running `docker compose down -v` removed that named volume along with the container, so starting it again produced an empty database.
 
-## Prerequisites
+2. **`unique` and `409`.** Creating the same book twice threw a `MongoServerError` with error code `11000` (`E11000 duplicate key error`). `unique: true` is not a Mongoose validator—it instructs MongoDB to create a unique index, which enforces uniqueness atomically at write time instead of relying on a JavaScript pre-check that could fail under concurrent requests. Our shared error-translation helper inspects `err.code === 11000` and converts it into a `409 Conflict` JSON response.
 
-- Node.js (v20.6+ for built-in `--env-file` support)
-- Docker Desktop (with Docker Compose)
+3. **Update validators.** Calling `findByIdAndUpdate` with a future year and no options bypassed schema validation and saved the invalid year, whereas passing `{ runValidators: true }` rejected it with a `ValidationError`. However, update validators only see the fields sent in the update query and cannot reliably evaluate cross-field rules that depend on `this` (such as checking `read` when only `rating` is patched). Using `findById` → mutate fields → `save()` loads the full document so Mongoose validates the entire book—including the `read`/`rating` rule—as a whole.
 
-## Setup & Running Locally
+4. **Not found vs invalid.** A malformed ID (such as `not-a-valid-id`) is not a valid 24-character hex `ObjectId`, whereas a well-formed ID (such as `000000000000000000000000`) has valid syntax but matches no document. For a malformed ID, Mongoose throws a `CastError` (or our ID format check catches it) and the API responds with `400 Bad Request`; for a well-formed non-existent ID, Mongoose returns `null` and the API responds with `404 Not Found`.
 
-### 1. Start MongoDB with Docker Compose
+5. **Embedding vs referencing.** `tags` are short, bounded strings (at most 5) that belong exclusively to one book and are always read with it, so embedding them avoids extra joins. `author` is a shared entity with its own attributes (`name`, `born`) referenced by many books, so referencing keeps author data normalized in one place. If tags later grew into standalone entities with their own metadata (such as descriptions, moderation status, or global renaming across all books), referencing a separate `tags` collection would become the better choice.
 
-From the repository root:
+6. **Integrity and `populate`.** When the deletion guard is temporarily removed and an author with books is deleted, MongoDB allows the deletion (it has no foreign-key constraints), leaving a dangling `ObjectId` in each book; requesting one of those books with `populate` then returns `author: null`. When fetching a list of 10 books, `populate` does not run 10 extra queries—Mongoose sends **2 queries total**: one `find` on `books`, followed by a single batched `find` on `authors` using `{ _id: { $in: [...] } }` with the deduplicated author IDs, and merges the results in memory.
 
-```bash
-docker compose up -d
-```
+7. **Secrets and configuration.** `server/.env` holds the active `MONGODB_URI`, while `server/.env.example` holds placeholder values and `server/server.js` provides only a local default fallback. Only `server/.env.example` and `server/server.js` are committed to Git—`.env` is listed in `.gitignore` so credentials are never committed. A classmate or hosted deployment (such as MongoDB Atlas) simply sets `MONGODB_URI` in their own local `.env` file or environment variables without modifying any source code.
 
-### 2. Configure and Seed the Backend
+---
 
-```bash
-cd server
-cp .env.example .env
-npm install
-npm run seed
-```
+## Self-Study Notes
 
-> On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
+- **Case-insensitive unique index:** Implemented a compound index `{ title: 1, author: 1 }` with `unique: true` and `collation: { locale: 'en', strength: 2 }`. Calling `await Promise.all([Author.init(), Book.init()])` before `app.listen()` ensures indexes exist before requests arrive. Verified by inserting `"DUNE"` for the same author as `"Dune"`, which triggered MongoDB error `11000` (`409 Conflict`).
+- **Aggregation pipeline for `/api/stats`:** Used MongoDB's `$facet` and `$group` stages to compute `total`, `read`, `unread`, `averageRating`, and `byGenre` directly inside the database in a single round trip instead of loading every book into Node.js memory. - **`isValidObjectId` vs `isObjectIdOrHexString`:** `mongoose.isValidObjectId()` returns `true` for any 12-character arbitrary string (e.g., `"twelvechars!"`), whereas `mongoose.isObjectIdOrHexString()` strictly accepts only `ObjectId` instances or 24-character hex strings—preventing false positives when validating route and query IDs. - **Query debugging (`mongoose.set('debug', true)`):** Enabling Mongoose's debug flag confirmed that `Book.find(...).populate('author', 'name')` executes exactly two queries (`books.find` and one batched `authors.find` with `$in`).
+- **Effect of `lean()`:** `.lean()` returns plain JavaScript objects instead of hydrated Mongoose documents, which skips schema `toJSON` transforms and would leak `_id` and `__v` to clients. Because we rely on the shared `toJSON` transform, our API routes return hydrated documents rather than `.lean()`.
+- **MongoDB container logs:** Used `docker compose logs` to monitor MongoDB startup, connections, and index creation during troubleshooting.
 
-Default `server/.env` values:
+---
 
-```env
-PORT=3000
-CLIENT_ORIGIN=http://localhost:5173
-MONGODB_URI=mongodb://127.0.0.1:27017/readinglist
-```
+## Challenges Faced
 
-Start the API server:
-
-```bash
-npm start
-```
-
-Or run in watch mode during development:
-
-```bash
-npm run dev
-```
-
-### 3. Configure and Start the Frontend
-
-In a second terminal:
-
-```bash
-cd client
-cp .env.example .env
-npm install
-npm run dev
-```
-
-Open `http://localhost:5173` in your browser.
-
-## API Overview
-
-### Authors
-- `GET /api/authors` — List all authors sorted alphabetically
-- `GET /api/authors/:id` — Get a single author by ID
-- `POST /api/authors` — Create an author (`name`, optional `born`)
-- `PATCH /api/authors/:id` — Update an author
-- `DELETE /api/authors/:id` — Delete an author (returns `409` if the author still has books)
-
-### Books
-- `GET /api/books` — List books with populated `author` (`{ id, name }`), pagination (`X-Total-Count` header), and query filters:
-  - `q`, `genre`, `read`, `author`, `tag`, `sort` (`title`, `year`, `rating`, `createdAt`), `order` (`asc`, `desc`), `page`, `limit` (1–50, default 10)
-- `GET /api/books/:id` — Get a single book by ID
-- `POST /api/books` — Create a book
-- `PUT /api/books/:id` — Replace a book (missing optional fields reset to defaults)
-- `PATCH /api/books/:id` — Partially update a book
-- `DELETE /api/books/:id` — Delete a book
-
-### Statistics
-- `GET /api/stats` — Aggregated counts (`total`, `read`, `unread`), `averageRating`, and `byGenre` breakdown computed via MongoDB aggregation pipeline.
-
-## Stopping MongoDB
-
-```bash
-docker compose down
-```
-
-Data is persisted in the `mongo_data` Docker volume across container and server restarts.
+- **Exposing custom response headers through CORS:** The React client could not read `X-Total-Count` for pagination until `exposedHeaders: ['X-Total-Count', 'Location']` was explicitly added to the Express `cors` configuration.
+- **Cross-field validation on partial `PATCH` updates:** Updating only `read: false` on a rated book or only `rating: 4` on an unread book required switching from update queries to the `findById` → mutate → `save()` flow so the schema's custom rating validator always sees the combined document state.
+- **Case-insensitive duplicate detection:** Ensuring `Dune` and `DUNE` for the same author conflict at the database level required adding a collation (`strength: 2`) to the compound index and running `Model.init()` at startup so the index is guaranteed to be built before the first request.
+- **Deleting the last item on a page:** After deleting the final book on page 2, the list initially stayed on an empty page; adding empty-page detection in `App.jsx` automatically steps back to the previous valid page.
