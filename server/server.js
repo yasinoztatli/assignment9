@@ -1,159 +1,110 @@
 import express from 'express';
 import cors from 'cors';
-import {
-  getBooks,
-  getBookById,
-  hasDuplicate,
-  createBook,
-  replaceBook,
-  deleteBook,
-  getStats,
-} from './booksStore.js';
-import {
-  parsePositiveInt,
-  validateBookData,
-  validatePatchData,
-  validateQueryOptions,
-} from './validate.js';
+import mongoose from 'mongoose';
+import Author from './models/Author.js';
+import Book from './models/Book.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const MONGODB_URI =
+  process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
+
+if (process.env.MONGOOSE_DEBUG === 'true') {
+  mongoose.set('debug', true);
+}
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 
-app.use(cors({ origin: CLIENT_ORIGIN }));
+app.use(
+  cors({
+    origin: CLIENT_ORIGIN,
+    exposedHeaders: ['X-Total-Count', 'Location'],
+  })
+);
 app.use(express.json());
 
-app.get('/api/books', async (req, res) => {
-  const { error, value } = validateQueryOptions(req.query);
-  if (error) {
-    return res.status(400).json({ error });
+function isValidId(id) {
+  return mongoose.isObjectIdOrHexString(id);
+}
+
+function translateDbError(err) {
+  if (err?.name === 'ValidationError') {
+    const details = Object.values(err.errors).map((fieldErr) =>
+      fieldErr.name === 'CastError'
+        ? `Invalid value for ${fieldErr.path}`
+        : fieldErr.message
+    );
+    return {
+      status: 400,
+      body: {
+        error: 'Validation failed',
+        details,
+      },
+    };
   }
 
-  const books = await getBooks(value);
-  return res.status(200).json(books);
+  if (err?.name === 'CastError') {
+    return {
+      status: 400,
+      body: {
+        error: `Invalid ${err.path || 'id'} format`,
+      },
+    };
+  }
+
+  const errorCode = err?.code ?? err?.cause?.code;
+  if (errorCode === 11000) {
+    const keyPattern = err?.keyPattern || err?.cause?.keyPattern || {};
+    let message = 'Duplicate value violates a unique constraint';
+    if (keyPattern.title && keyPattern.author) {
+      message = 'A book with this title and author already exists';
+    } else if (keyPattern.name) {
+      message = 'An author with this name already exists';
+    }
+    return {
+      status: 409,
+      body: { error: message },
+    };
+  }
+
+  return null;
+}
+
+// --- Author and Book routes will be added in the next commits ---
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found' });
 });
 
-app.get('/api/books/:id', async (req, res) => {
-  const id = parsePositiveInt(req.params.id);
-  if (id === null) {
-    return res.status(400).json({ error: 'Book id must be a positive integer' });
-  }
-
-  const book = await getBookById(id);
-  if (!book) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-
-  return res.status(200).json(book);
-});
-
-app.post('/api/books', async (req, res) => {
-  const { error, value } = validateBookData(req.body);
-  if (error) {
-    return res.status(400).json({ error });
-  }
-
-  const duplicate = await hasDuplicate(value.title, value.author);
-  if (duplicate) {
-    return res
-      .status(409)
-      .json({ error: 'A book with the same title and author already exists' });
-  }
-
-  const created = await createBook(value);
-  return res.status(201).location(`/api/books/${created.id}`).json(created);
-});
-
-app.put('/api/books/:id', async (req, res) => {
-  const id = parsePositiveInt(req.params.id);
-  if (id === null) {
-    return res.status(400).json({ error: 'Book id must be a positive integer' });
-  }
-
-  const existing = await getBookById(id);
-  if (!existing) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-
-  const { error, value } = validateBookData(req.body);
-  if (error) {
-    return res.status(400).json({ error });
-  }
-
-  const duplicate = await hasDuplicate(value.title, value.author, id);
-  if (duplicate) {
-    return res
-      .status(409)
-      .json({ error: 'A book with the same title and author already exists' });
-  }
-
-  const updated = await replaceBook(id, value);
-  return res.status(200).json(updated);
-});
-
-app.patch('/api/books/:id', async (req, res) => {
-  const id = parsePositiveInt(req.params.id);
-  if (id === null) {
-    return res.status(400).json({ error: 'Book id must be a positive integer' });
-  }
-
-  const existing = await getBookById(id);
-  if (!existing) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-
-  const { error, value } = validatePatchData(existing, req.body);
-  if (error) {
-    return res.status(400).json({ error });
-  }
-
-  const duplicate = await hasDuplicate(value.title, value.author, id);
-  if (duplicate) {
-    return res
-      .status(409)
-      .json({ error: 'A book with the same title and author already exists' });
-  }
-
-  const updated = await replaceBook(id, value);
-  return res.status(200).json(updated);
-});
-
-app.delete('/api/books/:id', async (req, res) => {
-  const id = parsePositiveInt(req.params.id);
-  if (id === null) {
-    return res.status(400).json({ error: 'Book id must be a positive integer' });
-  }
-
-  const deleted = await deleteBook(id);
-  if (!deleted) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-
-  return res.status(204).end();
-});
-
-app.get('/api/stats', async (req, res) => {
-  const stats = await getStats();
-  return res.status(200).json(stats);
-});
-
-app.get('/api/crash', async (req, res) => {
-  throw new Error('Simulated async server error');
-});
-
-app.use('/api', (req, res) => {
-  return res.status(404).json({ error: 'Not found' });
-});
-
-app.use((err, req, res, next) => {
+app.use((err, _req, res, _next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ error: 'Malformed JSON in request body' });
+  }
+
+  const translated = translateDbError(err);
+  if (translated) {
+    return res.status(translated.status).json(translated.body);
   }
 
   console.error(err);
   return res.status(500).json({ error: 'Something went wrong' });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server listening on http://localhost:${PORT}`);
-});
+async function start() {
+  try {
+    await mongoose.connect(MONGODB_URI, {
+      serverSelectionTimeoutMS: 5000,
+    });
+    await Promise.all([Author.init(), Book.init()]);
+    console.log('Connected to MongoDB and initialized indexes');
+  } catch (err) {
+    console.error('Failed to connect to MongoDB:', err.message);
+    process.exit(1);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+start();
