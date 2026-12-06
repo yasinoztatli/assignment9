@@ -7,7 +7,8 @@ import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
 import { User } from './models/User.js';
 import { requestLogger } from './middleware/requestLogger.js';
-import { requireAuth } from './middleware/auth.js';
+import { validateId } from './middleware/validateId.js';
+import { requireAuth, requireRole } from './middleware/auth.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -26,6 +27,7 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
 const BCRYPT_COST = 12;
 const MAX_PASSWORD_BYTES = 72;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 const ALLOWED_SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
 const ALLOWED_ORDERS = ['asc', 'desc'];
 
@@ -47,7 +49,11 @@ app.use(
 app.use(express.json());
 
 function isValidId(id) {
-  return mongoose.isObjectIdOrHexString(id);
+  return (
+    typeof id === 'string' &&
+    OBJECT_ID_REGEX.test(id) &&
+    mongoose.isValidObjectId(id)
+  );
 }
 
 function isPlainObject(value) {
@@ -70,7 +76,7 @@ async function validateAuthorReference(authorId) {
   if (authorId === undefined || authorId === null || authorId === '') {
     return null;
   }
-  if (typeof authorId !== 'string' || !isValidId(authorId)) {
+  if (!isValidId(authorId)) {
     return 'Author must be a valid author id';
   }
   const exists = await Author.exists({ _id: authorId });
@@ -112,7 +118,7 @@ function translateDbError(err) {
     if (keyPattern.email) {
       message = 'An account with this email already exists';
     } else if (keyPattern.title && keyPattern.author) {
-      message = 'A book with this title and author already exists';
+      message = 'You already have a book with this title and author';
     } else if (keyPattern.name) {
       message = 'An author with this name already exists';
     }
@@ -211,20 +217,16 @@ app.get('/api/me', requireAuth, (req, res) => {
   return res.json(req.user);
 });
 
-// --- Authors API ---
+// --- Authors API (reads: authenticated, mutations: admin only) ---
 
-app.get('/api/authors', async (_req, res) => {
+app.get('/api/authors', requireAuth, async (_req, res) => {
   const authors = await Author.find()
     .collation({ locale: 'en', strength: 2 })
     .sort({ name: 1 });
   res.json(authors);
 });
 
-app.get('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
-  }
-
+app.get('/api/authors/:id', requireAuth, validateId, async (req, res) => {
   const author = await Author.findById(req.params.id);
   if (!author) {
     return res.status(404).json({ error: 'Author not found' });
@@ -233,78 +235,92 @@ app.get('/api/authors/:id', async (req, res) => {
   return res.json(author);
 });
 
-app.post('/api/authors', async (req, res) => {
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
+app.post(
+  '/api/authors',
+  requireAuth,
+  requireRole('admin'),
+  async (req, res) => {
+    if (!isPlainObject(req.body)) {
+      return res
+        .status(400)
+        .json({ error: 'Request body must be a JSON object' });
+    }
+
+    const authorData = {
+      name: req.body.name,
+    };
+
+    if (
+      Object.hasOwn(req.body, 'born') &&
+      req.body.born !== null &&
+      req.body.born !== ''
+    ) {
+      authorData.born = req.body.born;
+    }
+
+    const author = await Author.create(authorData);
+    return res.status(201).location(`/api/authors/${author.id}`).json(author);
   }
+);
 
-  const authorData = {
-    name: req.body.name,
-  };
+app.patch(
+  '/api/authors/:id',
+  requireAuth,
+  requireRole('admin'),
+  validateId,
+  async (req, res) => {
+    if (!isPlainObject(req.body)) {
+      return res
+        .status(400)
+        .json({ error: 'Request body must be a JSON object' });
+    }
 
-  if (
-    Object.hasOwn(req.body, 'born') &&
-    req.body.born !== null &&
-    req.body.born !== ''
-  ) {
-    authorData.born = req.body.born;
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+
+    if (Object.hasOwn(req.body, 'name')) {
+      author.name = req.body.name;
+    }
+    if (Object.hasOwn(req.body, 'born')) {
+      author.born =
+        req.body.born === null || req.body.born === ''
+          ? undefined
+          : req.body.born;
+    }
+
+    await author.save();
+    return res.json(author);
   }
+);
 
-  const author = await Author.create(authorData);
-  return res.status(201).location(`/api/authors/${author.id}`).json(author);
-});
+app.delete(
+  '/api/authors/:id',
+  requireAuth,
+  requireRole('admin'),
+  validateId,
+  async (req, res) => {
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
 
-app.patch('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
+    const hasBooks = await Book.exists({ author: author._id });
+    if (hasBooks) {
+      return res
+        .status(409)
+        .json({ error: 'Cannot delete an author who still has books' });
+    }
+
+    await author.deleteOne();
+    return res.status(204).end();
   }
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
-  }
+);
 
-  const author = await Author.findById(req.params.id);
-  if (!author) {
-    return res.status(404).json({ error: 'Author not found' });
-  }
+// --- Books API (authenticated & owner-scoped) ---
 
-  if (Object.hasOwn(req.body, 'name')) {
-    author.name = req.body.name;
-  }
-  if (Object.hasOwn(req.body, 'born')) {
-    author.born =
-      req.body.born === null || req.body.born === ''
-        ? undefined
-        : req.body.born;
-  }
-
-  await author.save();
-  return res.json(author);
-});
-
-app.delete('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid author id' });
-  }
-
-  const author = await Author.findById(req.params.id);
-  if (!author) {
-    return res.status(404).json({ error: 'Author not found' });
-  }
-
-  const hasBooks = await Book.exists({ author: author._id });
-  if (hasBooks) {
-    return res
-      .status(409)
-      .json({ error: 'Cannot delete an author who still has books' });
-  }
-
-  await author.deleteOne();
-  return res.status(204).end();
-});
-
-// --- Books API ---
-
-app.get('/api/books', async (req, res) => {
+app.get('/api/books', requireAuth, async (req, res) => {
   for (const [key, value] of Object.entries(req.query)) {
     if (Array.isArray(value)) {
       return res
@@ -313,7 +329,7 @@ app.get('/api/books', async (req, res) => {
     }
   }
 
-  const filter = {};
+  const filter = { owner: req.user._id };
 
   if (req.query.genre !== undefined) {
     if (!GENRES.includes(req.query.genre)) {
@@ -383,9 +399,9 @@ app.get('/api/books', async (req, res) => {
   if (req.query.limit !== undefined) {
     const parsedLimit = parsePositiveInt(req.query.limit);
     if (parsedLimit === null || parsedLimit > 50) {
-      return res
-        .status(400)
-        .json({ error: 'Invalid limit parameter. Must be an integer between 1 and 50' });
+      return res.status(400).json({
+        error: 'Invalid limit parameter. Must be an integer between 1 and 50',
+      });
     }
     limit = parsedLimit;
   }
@@ -423,20 +439,22 @@ app.get('/api/books', async (req, res) => {
   return res.json(books);
 });
 
-app.get('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
-
+app.get('/api/books/:id', requireAuth, validateId, async (req, res) => {
   const book = await Book.findById(req.params.id).populate('author', 'name');
   if (!book) {
     return res.status(404).json({ error: 'Book not found' });
   }
 
+  if (!book.owner.equals(req.user._id)) {
+    return res
+      .status(403)
+      .json({ error: 'Forbidden: you do not have access to this book' });
+  }
+
   return res.json(book);
 });
 
-app.post('/api/books', async (req, res) => {
+app.post('/api/books', requireAuth, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -449,21 +467,22 @@ app.post('/api/books', async (req, res) => {
   const {
     id: _ignoredId,
     _id: _ignoredMongoId,
+    owner: _ignoredOwner,
     createdAt: _ignoredCreatedAt,
     updatedAt: _ignoredUpdatedAt,
     ...payload
   } = req.body;
 
-  const book = await Book.create(payload);
+  const book = await Book.create({
+    ...payload,
+    owner: req.user._id,
+  });
   await book.populate('author', 'name');
 
   return res.status(201).location(`/api/books/${book.id}`).json(book);
 });
 
-app.put('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
+app.put('/api/books/:id', requireAuth, validateId, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -471,6 +490,12 @@ app.put('/api/books/:id', async (req, res) => {
   const book = await Book.findById(req.params.id);
   if (!book) {
     return res.status(404).json({ error: 'Book not found' });
+  }
+
+  if (!book.owner.equals(req.user._id)) {
+    return res
+      .status(403)
+      .json({ error: 'Forbidden: you do not have access to this book' });
   }
 
   const authorError = await validateAuthorReference(req.body.author);
@@ -504,10 +529,7 @@ app.put('/api/books/:id', async (req, res) => {
   return res.json(book);
 });
 
-app.patch('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
+app.patch('/api/books/:id', requireAuth, validateId, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -515,6 +537,12 @@ app.patch('/api/books/:id', async (req, res) => {
   const book = await Book.findById(req.params.id);
   if (!book) {
     return res.status(404).json({ error: 'Book not found' });
+  }
+
+  if (!book.owner.equals(req.user._id)) {
+    return res
+      .status(403)
+      .json({ error: 'Forbidden: you do not have access to this book' });
   }
 
   if (Object.hasOwn(req.body, 'author')) {
@@ -538,23 +566,29 @@ app.patch('/api/books/:id', async (req, res) => {
   return res.json(book);
 });
 
-app.delete('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid book id' });
-  }
-
-  const deleted = await Book.findByIdAndDelete(req.params.id);
-  if (!deleted) {
+app.delete('/api/books/:id', requireAuth, validateId, async (req, res) => {
+  const book = await Book.findById(req.params.id);
+  if (!book) {
     return res.status(404).json({ error: 'Book not found' });
   }
 
+  if (!book.owner.equals(req.user._id)) {
+    return res
+      .status(403)
+      .json({ error: 'Forbidden: you do not have access to this book' });
+  }
+
+  await book.deleteOne();
   return res.status(204).end();
 });
 
-// --- Statistics API ---
+// --- Statistics API (authenticated & owner-scoped) ---
 
-app.get('/api/stats', async (_req, res) => {
+app.get('/api/stats', requireAuth, async (req, res) => {
   const [result] = await Book.aggregate([
+    {
+      $match: { owner: req.user._id },
+    },
     {
       $facet: {
         summary: [
