@@ -1,16 +1,35 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
 import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
+import { User } from './models/User.js';
+import { requestLogger } from './middleware/requestLogger.js';
+import { requireAuth } from './middleware/auth.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const MONGODB_URI =
   process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
+const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '1h';
 
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+  console.error(
+    'Startup error: JWT_SECRET must be set and at least 32 characters long.'
+  );
+  process.exit(1);
+}
+
+const BCRYPT_COST = 12;
+const MAX_PASSWORD_BYTES = 72;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
 const ALLOWED_ORDERS = ['asc', 'desc'];
+
+let dummyPasswordHash = '';
 
 if (process.env.MONGOOSE_DEBUG === 'true') {
   mongoose.set('debug', true);
@@ -18,6 +37,7 @@ if (process.env.MONGOOSE_DEBUG === 'true') {
 
 const app = express();
 
+app.use(requestLogger);
 app.use(
   cors({
     origin: CLIENT_ORIGIN,
@@ -89,7 +109,9 @@ function translateDbError(err) {
   if (errorCode === 11000) {
     const keyPattern = err?.keyPattern || err?.cause?.keyPattern || {};
     let message = 'Duplicate value violates a unique constraint';
-    if (keyPattern.title && keyPattern.author) {
+    if (keyPattern.email) {
+      message = 'An account with this email already exists';
+    } else if (keyPattern.title && keyPattern.author) {
       message = 'A book with this title and author already exists';
     } else if (keyPattern.name) {
       message = 'An author with this name already exists';
@@ -102,6 +124,92 @@ function translateDbError(err) {
 
   return null;
 }
+
+// --- Public Authentication Routes ---
+
+app.post('/api/auth/register', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const { email, password } = req.body;
+
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Email and password must be strings' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(normalizedEmail)) {
+    return res.status(400).json({ error: 'Please provide a valid email address' });
+  }
+
+  if (password.length < 8) {
+    return res
+      .status(400)
+      .json({ error: 'Password must be at least 8 characters long' });
+  }
+
+  if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+    return res
+      .status(400)
+      .json({ error: 'Password must be at most 72 bytes long' });
+  }
+
+  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+
+  const user = await User.create({
+    email: normalizedEmail,
+    passwordHash,
+  });
+
+  return res.status(201).json(user);
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+
+  const { email, password } = req.body;
+
+  if (
+    typeof email !== 'string' ||
+    typeof password !== 'string' ||
+    email.trim() === '' ||
+    password.length === 0
+  ) {
+    return res
+      .status(400)
+      .json({ error: 'Email and password are required strings' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = await User.findOne({ email: normalizedEmail }).select(
+    '+passwordHash'
+  );
+
+  const hashToCompare = user ? user.passwordHash : dummyPasswordHash;
+  const passwordMatches = await bcrypt.compare(password, hashToCompare);
+
+  if (!user || !passwordMatches) {
+    res.set('WWW-Authenticate', 'Bearer');
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  const token = jwt.sign(
+    { sub: user.id, role: user.role },
+    JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN }
+  );
+
+  return res.json({ token, user });
+});
+
+// --- Authenticated Current User ---
+
+app.get('/api/me', requireAuth, (req, res) => {
+  return res.json(req.user);
+});
 
 // --- Authors API ---
 
@@ -515,10 +623,14 @@ app.use((err, _req, res, _next) => {
 
 async function start() {
   try {
+    dummyPasswordHash = await bcrypt.hash(
+      'dummy-password-for-timing-mitigation',
+      BCRYPT_COST
+    );
     await mongoose.connect(MONGODB_URI, {
       serverSelectionTimeoutMS: 5000,
     });
-    await Promise.all([Author.init(), Book.init()]);
+    await Promise.all([Author.init(), Book.init(), User.init()]);
     console.log('Connected to MongoDB and initialized indexes');
   } catch (err) {
     console.error('Failed to connect to MongoDB:', err.message);
