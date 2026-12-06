@@ -1,72 +1,51 @@
-import { request } from './request.js';
+import { request, requestWithResponse } from './request.js';
 
 export async function getBooks(params = {}, { signal } = {}) {
-  const searchParams = new URLSearchParams();
+  const search = new URLSearchParams();
 
-  const keys = [
-    'q',
-    'genre',
-    'read',
-    'author',
-    'tag',
-    'sort',
-    'order',
-    'page',
-    'limit',
-  ];
-
-  for (const key of keys) {
-    const rawValue = params[key];
-    if (rawValue === undefined || rawValue === null) continue;
-
-    const value =
-      typeof rawValue === 'string' ? rawValue.trim() : String(rawValue);
-    if (value === '') continue;
-
-    searchParams.set(key, value);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      search.set(key, String(value));
+    }
   }
 
-  const queryString = searchParams.toString();
-  const path = queryString ? `/api/books?${queryString}` : '/api/books';
+  const qs = search.toString();
+  const path = qs ? `/api/books?${qs}` : '/api/books';
+  const { data, response } = await requestWithResponse(path, { signal });
 
-  const { data, headers } = await request(path, { signal, withMeta: true });
-  const headerTotal = headers.get('X-Total-Count');
+  const headerTotal = response.headers.get('X-Total-Count');
   const totalCount =
-    headerTotal !== null ? Number(headerTotal) : data.length;
+    headerTotal !== null ? Number(headerTotal) : Array.isArray(data) ? data.length : 0;
 
   return {
-    books: data,
+    books: Array.isArray(data) ? data : [],
     totalCount,
   };
 }
 
-export function getBook(id, { signal } = {}) {
-  return request(`/api/books/${encodeURIComponent(id)}`, { signal });
-}
-
-export function createBook(bookData) {
+export function createBook(payload) {
   return request('/api/books', {
     method: 'POST',
-    body: bookData,
+    body: payload,
   });
 }
 
-export function replaceBook(id, bookData) {
-  return request(`/api/books/${encodeURIComponent(id)}`, {
+export function replaceBook(id, payload) {
+  return request(`/api/books/${id}`, {
     method: 'PUT',
-    body: bookData,
+    body: payload,
   });
 }
 
-export function updateBook(id, patchData) {
-  return request(`/api/books/${encodeURIComponent(id)}`, {
+export function updateBook(id, patch) {
+  return request(`/api/books/${id}`, {
     method: 'PATCH',
-    body: patchData,
+    body: patch,
   });
 }
 
 export function deleteBook(id) {
-  return request(`/api/books/${encodeURIComponent(id)}`, {
+  return request(`/api/books/${id}`, {
     method: 'DELETE',
   });
 }

@@ -4,26 +4,22 @@ export function getAuthors({ signal } = {}) {
   return request('/api/authors', { signal });
 }
 
-export function getAuthor(id, { signal } = {}) {
-  return request(`/api/authors/${encodeURIComponent(id)}`, { signal });
-}
-
-export function createAuthor(authorData) {
+export function createAuthor(payload) {
   return request('/api/authors', {
     method: 'POST',
-    body: authorData,
+    body: payload,
   });
 }
 
-export function updateAuthor(id, patchData) {
-  return request(`/api/authors/${encodeURIComponent(id)}`, {
+export function updateAuthor(id, payload) {
+  return request(`/api/authors/${id}`, {
     method: 'PATCH',
-    body: patchData,
+    body: payload,
   });
 }
 
 export function deleteAuthor(id) {
-  return request(`/api/authors/${encodeURIComponent(id)}`, {
+  return request(`/api/authors/${id}`, {
     method: 'DELETE',
   });
 }

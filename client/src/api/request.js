@@ -1,67 +1,82 @@
-const API_BASE = (
-  import.meta.env.VITE_API_URL || 'http://localhost:3000'
-).replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3000').replace(
+  /\/$/,
+  ''
+);
 
-export class ApiError extends Error {
-  constructor(message, status, details = []) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.details = Array.isArray(details) ? details : [];
-  }
+const TOKEN_STORAGE_KEY = 'readinglist_token';
+
+let unauthorizedHandler = null;
+
+export function getStoredToken() {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
 }
 
-export async function request(path, options = {}) {
-  const { method = 'GET', body, signal, withMeta = false } = options;
+export function setStoredToken(token) {
+  localStorage.setItem(TOKEN_STORAGE_KEY, token);
+}
 
-  const headers = {};
-  const fetchOptions = {
-    method,
-    headers,
+export function clearStoredToken() {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+}
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler;
+}
+
+export async function requestWithResponse(path, options = {}) {
+  const {
+    method = 'GET',
+    body,
     signal,
-  };
+    auth = true,
+    headers: customHeaders = {},
+  } = options;
+
+  const headers = { ...customHeaders };
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
-    fetchOptions.body = JSON.stringify(body);
   }
 
-  const response = await fetch(`${API_BASE}${path}`, fetchOptions);
-
-  if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    let details = [];
-
-    try {
-      const errorData = await response.json();
-      if (errorData?.error) {
-        message = errorData.error;
-      }
-      if (Array.isArray(errorData?.details)) {
-        details = errorData.details;
-      }
-    } catch {
-      // Response body was not valid JSON
+  if (auth) {
+    const token = getStoredToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
-
-    throw new ApiError(message, response.status, details);
   }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
 
   if (response.status === 204) {
-    return withMeta
-      ? { data: null, headers: response.headers, status: response.status }
-      : null;
+    return { data: null, response };
   }
 
-  const data = await response.json();
-
-  if (withMeta) {
-    return {
-      data,
-      headers: response.headers,
-      status: response.status,
-    };
+  let data = null;
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    data = await response.json();
   }
 
+  if (!response.ok) {
+    if (response.status === 401 && auth && typeof unauthorizedHandler === 'function') {
+      unauthorizedHandler();
+    }
+
+    const err = new Error(data?.error || `Request failed (${response.status})`);
+    err.status = response.status;
+    err.details = Array.isArray(data?.details) ? data.details : [];
+    throw err;
+  }
+
+  return { data, response };
+}
+
+export async function request(path, options = {}) {
+  const { data } = await requestWithResponse(path, options);
   return data;
 }
